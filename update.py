@@ -13,7 +13,12 @@ DATA = pathlib.Path("data")
 
 
 def collect(day):
-    releases = new_music.fetch_all(day)
+    try:
+        releases = new_music.fetch_all(day)
+    except SystemExit as error:
+        # Carry on with Deezer; the next run will try MusicBrainz again.
+        print(f"::warning::{error}")
+        releases = []
     ids = sorted({c["artist"]["id"] for r in releases if r.get("date") == day
                   for c in r.get("artist-credit", []) if "artist" in c})
     items = page.build_items(releases, day, page.fetch_artist_tags(ids))
