@@ -123,6 +123,7 @@ function fill(id, label, values) {
   box.value = chosen;
 }
 
+const VERSION = "v3";
 let note = "";
 function draw(message) {
   if (message !== undefined) note = message;
@@ -144,7 +145,7 @@ function draw(message) {
     b.onclick = () => { genre = name; limit = 120; draw(); };
     return b;
   }));
-  $("#status").textContent = `${shown.length} releases${note ? " · " + note : ""}`;
+  $("#status").textContent = `${shown.length} releases${note ? " · " + note : ""} · ${VERSION}`;
   $("#more").hidden = shown.length <= limit;
   $("main").replaceChildren(...shown.slice(0, limit).map((i) => {
     const a = el("a"); a.href = i.link; a.onclick = (e) => { e.preventDefault(); showDetails(i); };
@@ -188,10 +189,35 @@ async function fetchDetails(i) {
   const source = sourceOf(i);
   if (source === "MusicBrainz") {
     const id = i.link.split("/").pop();
-    const r = await mb(`release/${id}?inc=recordings+labels&fmt=json`);
+    const r = await mb(`release/${id}?inc=recordings+labels+artist-credits+artist-rels+recording-level-rels+work-rels+work-level-rels&fmt=json`);
+    const media = r.media || [], all = media.flatMap((m) => m.tracks || []);
+    // Group names by role: producer, mix, composer, instrument and so on.
+    const credits = new Map();
+    const credit = (rel) => {
+      if (!rel.artist) return;
+      const extra = (rel.attributes || []).join(", ");
+      const role = ["instrument", "vocal"].includes(rel.type) && extra ? extra : rel.type;
+      if (!credits.has(role)) credits.set(role, new Set());
+      credits.get(role).add(rel.artist.name);
+    };
+    (r.relations || []).forEach(credit);
+    for (const t of all) {
+      for (const rel of t.recording?.relations || []) {
+        credit(rel);
+        (rel.work?.relations || []).forEach(credit);
+      }
+    }
+    const info = r["label-info"] || [], join = (list) => [...new Set(list.filter(Boolean))].join(", ");
     return {
-      label: (r["label-info"] || []).map((l) => l.label?.name).filter(Boolean).join(", "),
-      tracks: (r.media || []).flatMap((m) => m.tracks || []).map((t) => [t.title, clock(t.length)]),
+      label: join(info.map((l) => l.label?.name)),
+      data: [["Catalog number", join(info.map((l) => l["catalog-number"]))], ["Format", join(media.map((m) => m.format))],
+             ["Country", r.country], ["Status", r.status], ["Barcode", r.barcode], ["Tracks", all.length || ""],
+             ["Total length", clock(all.reduce((sum, t) => sum + (t.length || 0), 0))]],
+      credits: [...credits].map(([role, names]) => [role, [...names].join(", ")]),
+      tracks: all.map((t) => {
+        const by = (t["artist-credit"] || []).map((c) => c.name + (c.joinphrase || "")).join("");
+        return [by && by !== i.artist ? `${t.title} - ${by}` : t.title, clock(t.length)];
+      }),
     };
   }
   // Deezer: only the track list is available this way.
@@ -237,8 +263,10 @@ async function showDetails(i) {
     const d = details.get(i.link);
     const tracks = el("ol");
     for (const [title, length] of d.tracks) tracks.append(el("li", length ? `${title} (${length})` : title));
-    info.replaceChildren(...(d.label ? [el("span", `Label: ${d.label}`)] : []),
-      d.tracks.length ? tracks : el("p", "No track list yet."));
+    const data = [["Label", d.label], ...(d.data || [])].filter(([, v]) => v).map(([n, v]) => el("span", `${n}: ${v}`));
+    const credits = (d.credits || []).map(([role, names]) => el("span", `${cap(role)}: ${names}`));
+    info.replaceChildren(...data, el("h3", "Songs"), d.tracks.length ? tracks : el("p", "No track list yet."),
+      el("h3", "Credits"), ...(credits.length ? credits : [el("p", "No credits listed for this release.")]));
   } catch (e) {
     info.replaceChildren(el("p", "Couldn't load the tracks. Close this and tap again to retry."));
   }
