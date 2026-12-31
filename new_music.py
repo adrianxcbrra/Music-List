@@ -62,6 +62,7 @@ def to_rows(releases, day):
             "artist": artist,
             "title": release.get("title", ""),
             "type": group.get("primary-type", "Unknown"),
+            "extra": group.get("secondary-types", []),
             "link": f"https://musicbrainz.org/release/{release['id']}",
         }
     return sorted(rows.values(), key=lambda r: (r["artist"].lower(), r["title"].lower()))

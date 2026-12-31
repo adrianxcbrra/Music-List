@@ -16,7 +16,8 @@ const GENRES = {
 };
 const $ = (s) => document.querySelector(s);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let items = new Map(), genre = "All", run = 0, last = 0;
+let items = new Map(), genre = "All", run = 0, last = 0, limit = 120;
+const saved = new Map();
 
 function classify(tags) {
   const scores = {};
@@ -99,7 +100,7 @@ async function loadMusicBrainz(day, id) {
     for (const r of page) {
       const credit = r["artist-credit"] || [], group = r["release-group"] || {};
       add({ artist: credit.map((c) => c.name + (c.joinphrase || "")).join(""), title: r.title,
-            type: group["primary-type"] || "Unknown", link: `https://musicbrainz.org/release/${r.id}`,
+            type: group["primary-type"] || "Unknown", extra: group["secondary-types"] || [], link: `https://musicbrainz.org/release/${r.id}`,
             cover: `https://coverartarchive.org/release-group/${group.id}/front-250`,
             genre: classify(credit.flatMap((c) => tags[c.artist?.id] || [])) });
     }
@@ -109,58 +110,103 @@ async function loadMusicBrainz(day, id) {
 }
 
 const el = (tag, text) => { const n = document.createElement(tag); if (text) n.textContent = text; return n; };
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const typeOf = (i) => [cap(String(i.type).toLowerCase() === "ep" ? "EP" : String(i.type)), ...(i.extra || [])];
+const sourceOf = (i) => i.link.includes("youtube.com") ? "YouTube" : i.link.includes("deezer.com") ? "Deezer" : "MusicBrainz";
+
+function fill(id, label, values) {
+  const box = $(id), chosen = box.value;
+  const list = [...new Set(values)].sort();
+  if (chosen && !list.includes(chosen)) list.unshift(chosen);
+  box.replaceChildren(new Option(label, ""), ...list.map((v) => new Option(v, v)));
+  box.value = chosen;
+}
+
 let note = "";
 function draw(message) {
   if (message !== undefined) note = message;
   const all = [...items.values()].sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title));
-  const q = $("#search").value.toLowerCase();
-  const shown = all.filter((i) => (genre === "All" || i.genre === genre) && `${i.artist} ${i.title}`.toLowerCase().includes(q));
-  const names = ["All", ...[...new Set(all.map((i) => i.genre))].sort((a, b) => (a === "Unsorted") - (b === "Unsorted") || a.localeCompare(b))];
+  fill("#type", "All types", all.flatMap(typeOf));
+  fill("#style", "All styles", all.map((i) => i.style).filter(Boolean));
+  fill("#source", "All sources", all.map(sourceOf));
+  const q = $("#search").value.toLowerCase(), type = $("#type").value, style = $("#style").value, source = $("#source").value;
+  const pool = all.filter((i) => (!type || typeOf(i).includes(type)) && (!style || i.style === style) &&
+    (!source || sourceOf(i) === source) && `${i.artist} ${i.title}`.toLowerCase().includes(q));
+  const shown = pool.filter((i) => genre === "All" || i.genre === genre);
+  const counts = {};
+  for (const i of pool) counts[i.genre] = (counts[i.genre] || 0) + 1;
+  const names = ["All", ...Object.keys(counts).sort((a, b) => (a === "Unsorted") - (b === "Unsorted") || a.localeCompare(b))];
+  if (!names.includes(genre)) names.push(genre);
   $("nav").replaceChildren(...names.map((name) => {
-    const b = el("button", `${name} (${name === "All" ? all.length : all.filter((i) => i.genre === name).length})`);
+    const b = el("button", `${name} (${name === "All" ? pool.length : counts[name] || 0})`);
     b.className = name === genre ? "on" : "";
-    b.onclick = () => { genre = name; draw(); };
+    b.onclick = () => { genre = name; limit = 120; draw(); };
     return b;
   }));
   $("#status").textContent = `${shown.length} releases${note ? " · " + note : ""}`;
-  $("main").replaceChildren(...shown.map((i) => {
+  $("#more").hidden = shown.length <= limit;
+  $("main").replaceChildren(...shown.slice(0, limit).map((i) => {
     const a = el("a"); a.href = i.link; a.target = "_blank"; a.rel = "noopener";
     const art = el("div", "♪"); art.className = "art";
     const img = el("img"); img.loading = "lazy"; img.alt = ""; img.onerror = () => img.remove(); img.src = i.cover || "";
     art.append(img);
-    a.append(art, el("b", i.title), el("span", i.artist), el("span", `${i.type} · ${i.genre}`));
+    a.append(art, el("b", i.title), el("span", i.artist), el("span", [typeOf(i).join(", "), i.style || i.genre].join(" · ")));
     return a;
   }));
 }
 
-async function load() {
-  const day = $("#day").value, id = ++run;
-  if (!day) return;
-  items = new Map(); genre = "All";
-  draw("Loading…");
-  // Use the list collected ahead of time, if there is one.
-  try {
-    const res = await fetch(`data/${day}.json`, { cache: "no-cache" });
-    if (res.ok) {
-      const saved = await res.json();
-      if (id !== run) return;
-      saved.forEach(add);
-      draw("");
-      return;
-    }
-  } catch (e) { /* no saved list, so fetch live */ }
-  if (id !== run) return;
-  const problems = [];
-  if (!(await loadDeezer(day, id))) problems.push("Deezer unavailable");
-  try { await loadMusicBrainz(day, id); }
-  catch (e) { problems.push("MusicBrainz unavailable, press Refresh"); }
-  if (id === run) draw(problems.join(" · "));
+// Each saved day is downloaded once, then reused.
+function getSaved(day) {
+  if (!saved.has(day)) {
+    saved.set(day, fetch(`data/${day}.json`, { cache: "no-cache" })
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null)
+      .then((list) => { if (!list) saved.delete(day); return list; }));
+  }
+  return saved.get(day);
 }
 
+const shift = (day, n) => new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);
+
+async function load() {
+  const start = $("#day").value, id = ++run;
+  if (!start) return;
+  let end = $("#end").value;
+  if (!end || end < start) end = $("#end").value = start;
+  const days = [];
+  for (let d = start; d <= end && days.length < 31; d = shift(d, 1)) days.push(d);
+  items = new Map(); genre = "All"; limit = 120;
+  draw("Loading…");
+  const lists = await Promise.all(days.map(getSaved));
+  if (id !== run) return;
+  lists.forEach((list) => (list || []).forEach((i) => add({ ...i })));
+  if (days.length === 1) {
+    getSaved(shift(start, -1)); getSaved(shift(start, 1));
+    if (lists[0]) return draw("");
+    const problems = [];
+    if (!(await loadDeezer(start, id))) problems.push("Deezer unavailable");
+    try { await loadMusicBrainz(start, id); }
+    catch (e) { problems.push("MusicBrainz unavailable, press Refresh"); }
+    if (id === run) draw(problems.join(" · "));
+    return;
+  }
+  const missing = lists.filter((l) => !l).length;
+  draw(missing ? `${missing} of ${days.length} days not collected yet` : "");
+}
+
+const step = (n) => {
+  if (!$("#day").value) return;
+  $("#day").value = $("#end").value = shift($("#day").value, n);
+  load();
+};
 const now = new Date();
-$("#day").value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+$("#day").value = $("#end").value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 $("#day").onchange = load;
-$("#refresh").onclick = load;
-$("#search").oninput = () => draw();
+$("#end").onchange = load;
+$("#prev").onclick = () => step(-1);
+$("#next").onclick = () => step(1);
+$("#refresh").onclick = () => { saved.clear(); load(); };
+for (const id of ["#search", "#type", "#style", "#source"]) $(id).oninput = () => { limit = 120; draw(); };
+$("#more").onclick = () => { limit += 120; draw(); };
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
 load();

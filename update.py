@@ -53,7 +53,7 @@ def fetch_youtube(day):
     return videos
 
 
-def collect(day):
+def collect(day, youtube=True):
     try:
         releases = new_music.fetch_all(day)
     except SystemExit as error:
@@ -65,7 +65,7 @@ def collect(day):
     items = page.build_items(releases, day, page.fetch_artist_tags(ids))
     items = page.merge(items, page.fetch_deezer(day))
     listed = {(i["artist"].casefold(), i["title"].casefold()) for i in items}
-    return items + [v for v in fetch_youtube(day)
+    return items + [v for v in (fetch_youtube(day) if youtube else [])
                     if (v["artist"].casefold(), v["title"].casefold()) not in listed]
 
 
@@ -80,6 +80,14 @@ def main():
             items = page.merge(items, json.loads(path.read_text(encoding="utf-8")))
         path.write_text(json.dumps(items), encoding="utf-8")
         print(f"{day}: {len(items)} releases")
+    # Fill in a few missing past days each run, until the month is covered.
+    # No YouTube here, to stay within its daily search limit.
+    past = [today - timedelta(days=n) for n in range(2, 30)]
+    for day in [d for d in past if not (DATA / f"{d}.json").exists()][:4]:
+        items = collect(day.isoformat(), youtube=False)
+        if items:
+            (DATA / f"{day}.json").write_text(json.dumps(items), encoding="utf-8")
+            print(f"{day}: {len(items)} releases (backfill)")
     cutoff = (today - timedelta(days=29)).isoformat()
     for old in DATA.glob("*.json"):
         if old.stem < cutoff:

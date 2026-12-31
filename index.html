@@ -20,13 +20,23 @@ a{color:inherit;text-decoration:none;min-width:0}
 .art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 b,span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 b{margin-top:8px} span{color:#9a9aa6;font-size:13px}
+select{padding:10px;border-radius:10px;border:0;background:#1d1d24;color:inherit;font-size:15px}
+.bar span{align-self:center}
 </style></head><body>
 <h1>New Music</h1><p id="status" aria-live="polite"></p>
 <div class="bar">
-  <input type="date" id="day" aria-label="Release date">
+  <button id="prev" aria-label="Previous day">◀</button>
+  <input type="date" id="day" aria-label="From date">
+  <span>to</span>
+  <input type="date" id="end" aria-label="To date">
+  <button id="next" aria-label="Next day">▶</button>
+  <select id="type" aria-label="Release type"></select>
+  <select id="style" aria-label="Style"></select>
+  <select id="source" aria-label="Source"></select>
   <input id="search" placeholder="Search artist or title">
   <button id="refresh">Refresh</button>
 </div>
 <nav></nav><main></main>
+<p><button id="more" hidden>Show more</button></p>
 <script src="app.js"></script>
 </body></html>

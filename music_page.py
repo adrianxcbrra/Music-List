@@ -79,6 +79,8 @@ def build_items(releases, day, artist_tags):
     for row in new_music.to_rows(releases, day):
         tags = [t for i in credits[row["link"]] for t in artist_tags.get(i, [])]
         row["genre"] = classify(tags)
+        if tags:
+            row["style"] = max(tags, key=lambda t: t.get("count", 0))["name"].lower()
         row["cover"] = f"https://coverartarchive.org/release-group/{groups[row['link']]}/front-250"
         items.append(row)
     return items
