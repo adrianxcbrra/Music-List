@@ -31,6 +31,7 @@ function classify(tags) {
 const norm = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") || s;
 function add(item) {
   const key = norm(item.artist) + "|" + norm(item.title);
+  item.date = item.date || $("#day").value;
   const old = items.get(key);
   if (!old) items.set(key, item);
   else if (old.genre === "Unsorted") old.genre = item.genre;
@@ -146,7 +147,7 @@ function draw(message) {
   $("#status").textContent = `${shown.length} releases${note ? " · " + note : ""}`;
   $("#more").hidden = shown.length <= limit;
   $("main").replaceChildren(...shown.slice(0, limit).map((i) => {
-    const a = el("a"); a.href = i.link; a.target = "_blank"; a.rel = "noopener";
+    const a = el("a"); a.href = i.link; a.onclick = (e) => { e.preventDefault(); showDetails(i); };
     const art = el("div", "♪"); art.className = "art";
     const img = el("img"); img.loading = "lazy"; img.alt = ""; img.onerror = () => img.remove(); img.src = i.cover || "";
     art.append(img);
@@ -166,6 +167,83 @@ function getSaved(day) {
   return saved.get(day);
 }
 
+const css = el("style", `
+dialog{width:min(560px,92vw);max-height:90vh;box-sizing:border-box;border:0;border-radius:16px;padding:20px;background:#18181f;color:#f2f2f5;overflow:auto}
+dialog::backdrop{background:rgba(0,0,0,.75)}
+dialog span,dialog b{white-space:normal}
+dialog img{display:block;width:min(260px,100%);margin:12px auto;border-radius:12px}
+dialog iframe{width:100%;aspect-ratio:16/9;border:0;border-radius:12px;margin:12px 0}
+dialog ol{padding-left:24px} dialog li{margin:6px 0}
+dialog .links{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+dialog .links a{padding:8px 14px;border-radius:99px;background:#2a2a35}`);
+const box = el("dialog");
+document.head.append(css);
+document.body.append(box);
+box.onclick = (e) => { if (e.target === box) box.close(); };
+box.onclose = () => box.replaceChildren(); // also stops any video
+
+const clock = (ms) => ms ? `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}` : "";
+const details = new Map();
+async function fetchDetails(i) {
+  const source = sourceOf(i);
+  if (source === "MusicBrainz") {
+    const id = i.link.split("/").pop();
+    const r = await mb(`release/${id}?inc=recordings+labels&fmt=json`);
+    return {
+      label: (r["label-info"] || []).map((l) => l.label?.name).filter(Boolean).join(", "),
+      tracks: (r.media || []).flatMap((m) => m.tracks || []).map((t) => [t.title, clock(t.length)]),
+    };
+  }
+  // Deezer: only the track list is available this way.
+  const list = await deezer(`album/${i.link.split("?")[0].split("/").pop()}/tracks?limit=100`);
+  if (!list) throw new Error("no tracks");
+  return { label: "", tracks: list.map((t) => [t.title, clock(t.duration * 1000)]) };
+}
+
+async function showDetails(i) {
+  const close = el("button", "✕ Close");
+  close.onclick = () => box.close();
+  box.replaceChildren(close);
+  const video = sourceOf(i) === "YouTube" && new URL(i.link).searchParams.get("v");
+  if (video) {
+    const frame = el("iframe");
+    frame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(video)}`;
+    frame.allow = "encrypted-media; fullscreen; picture-in-picture";
+    frame.title = i.title;
+    box.append(frame);
+  } else if (i.cover) {
+    const img = el("img"); img.alt = ""; img.onerror = () => img.remove(); img.src = i.cover;
+    box.append(img);
+  }
+  box.append(el("h2", i.title), el("b", i.artist));
+  const facts = [["Released", i.date], ["Type", typeOf(i).join(", ")], ["Genre", i.genre], ["Style", i.style]];
+  for (const [name, value] of facts) if (value) box.append(el("span", `${name}: ${value}`));
+  const info = el("div");
+  const links = el("div"); links.className = "links";
+  const words = encodeURIComponent(`${i.artist} ${i.title}`);
+  for (const [name, url] of [[`Source: ${sourceOf(i)}`, i.link],
+      ["Search Bandcamp", `https://bandcamp.com/search?q=${words}`],
+      ["Search YouTube", `https://www.youtube.com/results?search_query=${words}`]]) {
+    const a = el("a", name); a.href = url; a.target = "_blank"; a.rel = "noopener";
+    links.append(a);
+  }
+  box.append(info, links);
+  if (!box.open) box.showModal();
+  box.scrollTop = 0;
+  if (video) return;
+  info.append(el("p", "Loading tracks…"));
+  try {
+    if (!details.has(i.link)) details.set(i.link, await fetchDetails(i));
+    const d = details.get(i.link);
+    const tracks = el("ol");
+    for (const [title, length] of d.tracks) tracks.append(el("li", length ? `${title} (${length})` : title));
+    info.replaceChildren(...(d.label ? [el("span", `Label: ${d.label}`)] : []),
+      d.tracks.length ? tracks : el("p", "No track list yet."));
+  } catch (e) {
+    info.replaceChildren(el("p", "Couldn't load the tracks. Close this and tap again to retry."));
+  }
+}
+
 const shift = (day, n) => new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10);
 
 async function load() {
@@ -179,7 +257,7 @@ async function load() {
   draw("Loading…");
   const lists = await Promise.all(days.map(getSaved));
   if (id !== run) return;
-  lists.forEach((list) => (list || []).forEach((i) => add({ ...i })));
+  lists.forEach((list, n) => (list || []).forEach((i) => add({ ...i, date: days[n] })));
   if (days.length === 1) {
     getSaved(shift(start, -1)); getSaved(shift(start, 1));
     if (lists[0]) return draw("");
