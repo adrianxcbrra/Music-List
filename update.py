@@ -40,6 +40,41 @@ def keep_real(items):
     return [i for i in items if real(i)]
 
 
+def fetch_listenbrainz(day):
+    """MusicBrainz's releases for one day, served by its sister site ListenBrainz."""
+    params = urllib.parse.urlencode({"release_date": day, "days": 1})
+    request = urllib.request.Request(
+        f"https://api.listenbrainz.org/1/explore/fresh-releases/?{params}",
+        headers={"User-Agent": new_music.USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = json.load(response)
+    except (OSError, ValueError) as error:
+        print(f"::warning::ListenBrainz request failed ({error})")
+        return []
+    if isinstance(data, dict):
+        data = data.get("payload", data).get("releases", [])
+    items = []
+    for r in data:
+        if r.get("release_date") != day:
+            continue
+        tags = r.get("release_tags") or []
+        extra = r.get("release_group_secondary_type")
+        item = {
+            "artist": r.get("artist_credit_name", ""),
+            "title": r.get("release_name", ""),
+            "type": r.get("release_group_primary_type") or "Unknown",
+            "extra": [extra] if extra else [],
+            "link": f"https://musicbrainz.org/release/{r.get('release_mbid')}",
+            "cover": f"https://coverartarchive.org/release-group/{r.get('release_group_mbid')}/front-250",
+            "genre": page.classify([{"name": t} for t in tags]),
+        }
+        if tags:
+            item["style"] = tags[0].lower()
+        items.append(item)
+    return items
+
+
 def fetch_youtube(day):
     """Videos YouTube files under Music that were uploaded on this day."""
     key = os.environ.get("YOUTUBE_API_KEY")
@@ -78,16 +113,20 @@ def fetch_youtube(day):
     return videos
 
 
-def collect(day, youtube=True):
+def search_musicbrainz(day):
+    """Backup for when ListenBrainz has nothing."""
     try:
         releases = new_music.fetch_all(day)
     except SystemExit as error:
-        # Carry on with Deezer; the next run will try MusicBrainz again.
         print(f"::warning::{error}")
-        releases = []
+        return []
     ids = sorted({c["artist"]["id"] for r in releases if r.get("date") == day
                   for c in r.get("artist-credit", []) if "artist" in c})
-    items = page.build_items(releases, day, page.fetch_artist_tags(ids))
+    return page.build_items(releases, day, page.fetch_artist_tags(ids))
+
+
+def collect(day, youtube=True):
+    items = page.merge([], fetch_listenbrainz(day) or search_musicbrainz(day))
     print(f"{day}: {len(items)} from MusicBrainz")
     deezer = page.fetch_deezer(day)
     print(f"{day}: {len(deezer)} from Deezer")
