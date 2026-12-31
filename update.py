@@ -3,6 +3,7 @@ import html
 import json
 import os
 import pathlib
+import re
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,30 @@ import new_music
 
 new_music.USER_AGENT = f"DailyMusicList/1.0 (https://github.com/{os.environ.get('GITHUB_REPOSITORY', 'local')})"
 DATA = pathlib.Path("data")
+
+
+JUNK = re.compile(r"\b(ai|type beat|slowed|sped up|reverb|nightcore|karaoke|1 hour|\d+ hours?|"
+                  r"playlist|compilation|full mix|lofi mix)\b", re.IGNORECASE)
+
+
+def plain(name):
+    """'Some Band - Topic' and 'SomeBandVEVO' both become 'someband'."""
+    name = re.sub(r"( - topic|vevo)$", "", name.casefold())
+    return "".join(ch for ch in name if ch.isalnum())
+
+
+def keep_real(items):
+    """Drop YouTube videos that don't look like they come from an artist or label."""
+    artists = {plain(i["artist"]) for i in items if i["genre"] != "YouTube"} - {""}
+
+    def real(item):
+        if item["genre"] != "YouTube":
+            return True
+        channel = item["artist"].casefold()
+        official = channel.endswith((" - topic", "vevo")) or plain(channel) in artists
+        return official and not JUNK.search(item["title"])
+
+    return [i for i in items if real(i)]
 
 
 def fetch_youtube(day):
@@ -63,7 +88,10 @@ def collect(day, youtube=True):
     ids = sorted({c["artist"]["id"] for r in releases if r.get("date") == day
                   for c in r.get("artist-credit", []) if "artist" in c})
     items = page.build_items(releases, day, page.fetch_artist_tags(ids))
-    items = page.merge(items, page.fetch_deezer(day))
+    print(f"{day}: {len(items)} from MusicBrainz")
+    deezer = page.fetch_deezer(day)
+    print(f"{day}: {len(deezer)} from Deezer")
+    items = page.merge(items, deezer)
     listed = {(i["artist"].casefold(), i["title"].casefold()) for i in items}
     return items + [v for v in (fetch_youtube(day) if youtube else [])
                     if (v["artist"].casefold(), v["title"].casefold()) not in listed]
@@ -78,6 +106,7 @@ def main():
         # Keep releases found on earlier runs (Deezer's lists rotate).
         if path.exists():
             items = page.merge(items, json.loads(path.read_text(encoding="utf-8")))
+        items = keep_real(items)  # also cleans lists saved by earlier runs
         path.write_text(json.dumps(items), encoding="utf-8")
         print(f"{day}: {len(items)} releases")
     # Fill in a few missing past days each run, until the month is covered.
@@ -86,7 +115,7 @@ def main():
     for day in [d for d in past if not (DATA / f"{d}.json").exists()][:4]:
         items = collect(day.isoformat(), youtube=False)
         if items:
-            (DATA / f"{day}.json").write_text(json.dumps(items), encoding="utf-8")
+            (DATA / f"{day}.json").write_text(json.dumps(keep_real(items)), encoding="utf-8")
             print(f"{day}: {len(items)} releases (backfill)")
     cutoff = (today - timedelta(days=29)).isoformat()
     for old in DATA.glob("*.json"):
