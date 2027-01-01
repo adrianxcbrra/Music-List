@@ -113,7 +113,7 @@ async function loadMusicBrainz(day, id) {
 const el = (tag, text) => { const n = document.createElement(tag); if (text) n.textContent = text; return n; };
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const typeOf = (i) => [cap(String(i.type).toLowerCase() === "ep" ? "EP" : String(i.type)), ...(i.extra || [])];
-const sourceOf = (i) => i.link.includes("youtube.com") ? "YouTube" : i.link.includes("deezer.com") ? "Deezer" : "MusicBrainz";
+const sourceOf = (i) => !i.link ? "Added by hand" : i.link.includes("youtube.com") ? "YouTube" : i.link.includes("deezer.com") ? "Deezer" : "MusicBrainz";
 
 function fill(id, label, values) {
   const box = $(id), chosen = box.value;
@@ -123,7 +123,7 @@ function fill(id, label, values) {
   box.value = chosen;
 }
 
-const VERSION = "v3";
+const VERSION = "v4";
 let note = "";
 function draw(message) {
   if (message !== undefined) note = message;
@@ -226,7 +226,7 @@ async function fetchDetails(i) {
   return { label: "", tracks: list.map((t) => [t.title, clock(t.duration * 1000)]) };
 }
 
-async function showDetails(i) {
+async function showDetails(i, theirs) {
   const close = el("button", "✕ Close");
   close.onclick = () => box.close();
   box.replaceChildren(close);
@@ -247,22 +247,28 @@ async function showDetails(i) {
   const info = el("div");
   const links = el("div"); links.className = "links";
   const words = encodeURIComponent(`${i.artist} ${i.title}`);
-  for (const [name, url] of [[`Source: ${sourceOf(i)}`, i.link],
+  for (const [name, url] of [...(i.link ? [[`Source: ${sourceOf(i)}`, i.link]] : []),
       ["Search Bandcamp", `https://bandcamp.com/search?q=${words}`],
       ["Search YouTube", `https://www.youtube.com/results?search_query=${words}`]]) {
     const a = el("a", name); a.href = url; a.target = "_blank"; a.rel = "noopener";
     links.append(a);
   }
-  box.append(info, links);
+  box.append(links, theirs ? theirView(theirs) : journalControls(i), info);
   if (!box.open) box.showModal();
   box.scrollTop = 0;
-  if (video) return;
+  // Only releases have track lists here.
+  if (video || !i.link || /musicbrainz\.org\/(release-group|recording)\//.test(i.link)) return;
   info.append(el("p", "Loading tracks…"));
   try {
     if (!details.has(i.link)) details.set(i.link, await fetchDetails(i));
     const d = details.get(i.link);
     const tracks = el("ol");
-    for (const [title, length] of d.tracks) tracks.append(el("li", length ? `${title} (${length})` : title));
+    d.tracks.forEach(([title, length], n) => {
+      const li = el("li", length ? `${title} (${length}) ` : `${title} `);
+      // Songs can be journaled on their own.
+      if (me && !theirs) li.append(button("Journal", () => showDetails({ ...i, key: `${i.link}#${n + 1}`, title, type: "Song" })));
+      tracks.append(li);
+    });
     const data = [["Label", d.label], ...(d.data || [])].filter(([, v]) => v).map(([n, v]) => el("span", `${n}: ${v}`));
     const credits = (d.credits || []).map(([role, names]) => el("span", `${cap(role)}: ${names}`));
     info.replaceChildren(...data, el("h3", "Songs"), d.tracks.length ? tracks : el("p", "No track list yet."),
@@ -316,3 +322,247 @@ for (const id of ["#search", "#type", "#style", "#source"]) $(id).oninput = () =
 $("#more").onclick = () => { limit += 120; draw(); };
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
 load();
+
+/* ---------- Personal journals ---------- */
+const db = window.supabase && window.SUPABASE_URL ? window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_KEY) : null;
+const profileId = new URLSearchParams(location.search).get("u");
+let me = null, mine = { works: new Map(), notes: [] }, viewed = null, view = "discover", tab = "Diary", order = "Newest";
+
+document.head.append(el("style", `
+[hidden]{display:none!important}
+.top{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+textarea,dialog input,dialog select,#journal select{box-sizing:border-box;width:100%;margin:6px 0;padding:10px;border-radius:10px;border:0;background:#262630;color:inherit;font:inherit}
+#journal select{width:auto}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.entry{display:flex;gap:14px;padding:14px 0;border-bottom:1px solid #2a2a35;cursor:pointer}
+.entry .art{width:72px;height:72px;flex:none;font-size:28px}
+.entry>div:last-child{min-width:0} .entry p{white-space:pre-wrap;overflow-wrap:anywhere;color:#f2f2f5}
+.entry span,.entry b{white-space:normal;margin:0}`));
+const top_ = el("div"); top_.className = "top";
+const journal = el("section"); journal.id = "journal"; journal.hidden = true;
+document.body.prepend(top_);
+document.body.append(journal);
+const discover = [$("h1"), $("#status"), $(".bar"), $("nav"), $("main"), $("#more").parentElement];
+
+const button = (text, onclick, on) => { const b = el("button", text); b.onclick = onclick; if (on) b.className = "on"; return b; };
+const row = (...nodes) => { const d = el("div"); d.className = "row"; d.append(...nodes); return d; };
+const field = (type, placeholder) => { const n = el("input"); n.type = type; n.placeholder = placeholder; n.setAttribute("aria-label", placeholder); return n; };
+const safe = (url) => (/^https:\/\//.test(url || "") ? url : "");
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const keyOf = (i) => i.key || i.link || `manual:${norm(i.artist)}|${norm(i.title)}`;
+const snapshot = (i) => ({ artist: i.artist, title: i.title, type: i.type, link: i.link || "", cover: i.cover || "", genre: i.genre || "", date: i.date || "" });
+const check = ({ data, error }) => { if (error) { alert("Couldn't save or load: " + error.message); throw error; } return data; };
+
+function show(next) {
+  view = next;
+  discover.forEach((n) => (n.hidden = view !== "discover"));
+  journal.hidden = view === "discover";
+  drawTop();
+  if (view !== "discover") drawJournal();
+}
+
+function drawTop() {
+  const nodes = [button("Discover", () => show("discover"), view === "discover"),
+    button("My Journal", () => (me ? show("mine") : signIn()), view === "mine")];
+  if (viewed) nodes.push(button(`${viewed.name || "Someone"}'s journal`, () => show("theirs"), view === "theirs"));
+  nodes.push(me ? button("Sign out", () => db.auth.signOut()) : button("Sign in", signIn));
+  top_.replaceChildren(...nodes);
+}
+
+function openBox(...nodes) {
+  box.replaceChildren(button("✕ Close", () => box.close()), ...nodes);
+  if (!box.open) box.showModal();
+}
+
+function signIn() {
+  if (!db) return openBox(el("p", "Journals aren't set up yet. Add your Supabase address and key in index.html."));
+  const name = field("text", "Display name (new accounts)"), email = field("email", "Email"), pass = field("password", "Password (8+ characters)");
+  const message = el("p");
+  const go = async (create) => {
+    if (create && (!name.value.trim() || pass.value.length < 8)) return (message.textContent = "Enter a display name and at least 8 characters.");
+    const login = { email: email.value.trim(), password: pass.value };
+    const { data, error } = create
+      ? await db.auth.signUp({ ...login, options: { data: { name: name.value.trim() } } })
+      : await db.auth.signInWithPassword(login);
+    if (error) message.textContent = error.message;
+    else if (!data.session) message.textContent = "Check your email to confirm, then sign in.";
+    else box.close();
+  };
+  openBox(el("h2", "Your journal"), name, email, pass,
+    row(button("Sign in", () => go(false), true), button("Create account", () => go(true))), message);
+}
+
+const toMap = (rows) => new Map(rows.map((w) => [w.key, w]));
+
+async function loadMine() {
+  const all = async (table, sort) => {
+    const rows = [];
+    for (let from = 0; ; from += 1000) {
+      const page = check(await db.from(table).select("*").eq("user_id", me.id).order(sort).range(from, from + 999));
+      rows.push(...page);
+      if (page.length < 1000) return rows;
+    }
+  };
+  const [works, notes] = await Promise.all([all("works", "key"), all("notes", "id")]);
+  mine = { works: toMap(works), notes };
+}
+
+async function save(i, changes) {
+  const key = keyOf(i), old = mine.works.get(key);
+  const work = { favorite: false, liked: false, later: false, rating: null, lists: [], ...old, ...changes,
+    key, user_id: me.id, data: old?.data || snapshot(i), updated_at: new Date().toISOString() };
+  check(await db.from("works").upsert(work));
+  mine.works.set(key, work);
+  return work;
+}
+
+// The journal controls shown on a work's detail page.
+function journalControls(i) {
+  const panel = el("div");
+  if (!me) { panel.append(row(button("Sign in to journal this", signIn, true))); return panel; }
+  const render = () => {
+    const key = keyOf(i), w = mine.works.get(key) || { lists: [] };
+    const change = async (changes) => { await save(i, changes); render(); if (view === "mine") drawJournal(); };
+    const toggle = (name, label) => button(label, () => change({ [name]: !w[name] }), w[name]);
+    const rating = el("select"); rating.setAttribute("aria-label", "Your rating");
+    rating.append(new Option("Rate 1 to 10", ""), ...Array.from({ length: 10 }, (_, n) => new Option(`${n + 1} / 10`, n + 1)));
+    rating.value = w.rating || "";
+    rating.onchange = () => change({ rating: Number(rating.value) || null });
+    const listName = field("text", "Add to a category, e.g. Rainy days");
+    const known = el("datalist"); known.id = "known-lists";
+    known.append(...[...new Set([...mine.works.values()].flatMap((x) => x.lists))].map((l) => new Option(l)));
+    listName.setAttribute("list", "known-lists");
+    const addList = () => { const l = listName.value.trim(); if (l) change({ lists: [...new Set([...w.lists, l])] }); };
+    const note = el("textarea"); note.rows = 3; note.placeholder = "Write a journal entry…";
+    const date = field("date", "Entry date"); date.value = today();
+    const addNote = async () => {
+      if (!note.value.trim()) return;
+      await save(i, {});
+      mine.notes.push(check(await db.from("notes").insert({ key, body: note.value.trim(), entry_date: date.value || today() }).select().single()));
+      render(); if (view === "mine") drawJournal();
+    };
+    const entries = mine.notes.filter((n) => n.key === key).map((n) => {
+      const d = el("div");
+      d.append(el("span", n.entry_date), el("span", n.body), button("Delete entry", async () => {
+        if (!confirm("Delete this entry?")) return;
+        check(await db.from("notes").delete().eq("id", n.id));
+        mine.notes = mine.notes.filter((x) => x.id !== n.id); render(); if (view === "mine") drawJournal();
+      }));
+      return d;
+    });
+    panel.replaceChildren(el("h3", "Your journal"),
+      row(toggle("favorite", "★ Favorite"), toggle("liked", "♥ Like"), toggle("later", "＋ Save for later")), rating,
+      row(...w.lists.map((l) => button(`${l} ✕`, () => change({ lists: w.lists.filter((x) => x !== l) })))),
+      listName, known, button("Add category", addList), note, date, button("Save entry", addNote), ...entries);
+    if (mine.works.has(key)) panel.append(row(button("Remove from journal", async () => {
+      if (!confirm("Remove this work and its entries?")) return;
+      check(await db.from("works").delete().eq("user_id", me.id).eq("key", key));
+      mine.works.delete(key); mine.notes = mine.notes.filter((n) => n.key !== key); render(); if (view === "mine") drawJournal();
+    })));
+  };
+  render();
+  return panel;
+}
+
+// Add any work, old or new: search MusicBrainz or type it in.
+function addWork() {
+  const words = field("text", "Song or album name"), artist = field("text", "Artist"), results = el("div");
+  const pick = (title, by, type, link = "", cover = "") => showDetails({ title, artist: by, type, link, cover, genre: "", date: "" });
+  const search = async (kind) => {
+    if (!words.value.trim()) return;
+    results.replaceChildren(el("p", "Searching…"));
+    const quote = (s) => `"${s.trim().replace(/["\\]/g, " ")}"`;
+    const field_ = kind === "recording" ? "recording" : "releasegroup";
+    const query = `${field_}:${quote(words.value)}` + (artist.value.trim() ? ` AND artist:${quote(artist.value)}` : "");
+    try {
+      const data = await mb(`${kind}?query=${encodeURIComponent(query)}&fmt=json&limit=15`);
+      const found = data[kind === "recording" ? "recordings" : "release-groups"] || [];
+      results.replaceChildren(...found.map((f) => {
+        const by = (f["artist-credit"] || []).map((c) => c.name + (c.joinphrase || "")).join("");
+        const type = kind === "recording" ? "Song" : f["primary-type"] || "Album";
+        return row(button(`${f.title} · ${by} · ${type}`, () => pick(f.title, by, type, `https://musicbrainz.org/${kind}/${f.id}`,
+          kind === "release-group" ? `https://coverartarchive.org/release-group/${f.id}/front-250` : "")));
+      }));
+      if (!found.length) results.replaceChildren(el("p", "Nothing found. Use “Add what I typed”."));
+    } catch (e) { results.replaceChildren(el("p", "Search is unavailable right now.")); }
+  };
+  openBox(el("h2", "Add a work"), words, artist,
+    row(button("Search albums", () => search("release-group"), true), button("Search songs", () => search("recording"), true),
+      button("Add what I typed", () => words.value.trim() && artist.value.trim() && pick(words.value.trim(), artist.value.trim(), "Work"))),
+    results);
+}
+
+function drawJournal() {
+  const own = view === "mine", source = own ? mine : viewed;
+  if (!source) return show("discover");
+  const works = [...source.works.values()];
+  const categories = [...new Set(works.flatMap((w) => w.lists))].sort();
+  const filters = { "All works": () => true, Favorites: (w) => w.favorite, Liked: (w) => w.liked, "Saved for later": (w) => w.later, Rated: (w) => w.rating };
+  const names = ["Diary", ...Object.keys(filters), ...categories];
+  if (!names.includes(tab)) tab = "Diary";
+  const card = (w, note) => {
+    const d = el("div"); d.className = "entry";
+    const art = el("div", "♪"); art.className = "art";
+    if (safe(w.data.cover)) { const img = el("img"); img.alt = ""; img.loading = "lazy"; img.onerror = () => img.remove(); img.src = w.data.cover; art.append(img); }
+    const text = el("div");
+    const marks = [w.rating && `${w.rating}/10`, w.favorite && "★", w.liked && "♥", w.later && "Later", ...w.lists].filter(Boolean).join(" · ");
+    text.append(el("b", w.data.title), el("span", w.data.artist), el("span", marks));
+    if (note) text.append(el("p", `${note.entry_date}\n${note.body}`));
+    d.append(art, text);
+    d.onclick = () => showDetails({ ...w.data, key: w.key, link: safe(w.data.link) }, !own && { work: w, notes: source.notes.filter((n) => n.key === w.key) });
+    return d;
+  };
+  let cards;
+  if (tab === "Diary") {
+    cards = [...source.notes].sort((a, b) => b.entry_date.localeCompare(a.entry_date) || b.id - a.id)
+      .filter((n) => source.works.has(n.key)).map((n) => card(source.works.get(n.key), n));
+  } else {
+    const filter = filters[tab] || ((w) => w.lists.includes(tab));
+    cards = works.filter(filter).sort((a, b) =>
+      order === "Rating" ? (b.rating || 0) - (a.rating || 0) : order === "Artist" ? a.data.artist.localeCompare(b.data.artist) : b.updated_at.localeCompare(a.updated_at)).map((w) => card(w));
+  }
+  const sorter = el("select"); sorter.setAttribute("aria-label", "Sort by");
+  sorter.append(...["Newest", "Rating", "Artist"].map((o) => new Option(o)));
+  sorter.value = order; sorter.onchange = () => { order = sorter.value; drawJournal(); };
+  const tools = own ? [button("＋ Add a work", addWork, true),
+    button("Copy profile link", async (e) => {
+      const url = `${location.origin}${location.pathname}?u=${me.id}`, b = e.target;
+      try { await navigator.clipboard.writeText(url); b.textContent = "Copied"; } catch (err) { prompt("Your profile link:", url); }
+    }),
+    button("Download backup", () => {
+      const a = el("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify({ works, notes: source.notes }, null, 2)], { type: "application/json" }));
+      a.download = "music-journal.json"; a.click();
+    })] : [];
+  journal.replaceChildren(el("h1", own ? `${me.user_metadata?.name || "My"}'s journal` : `${source.name || "Someone"}'s journal`),
+    row(...tools), row(...names.map((n) => button(n, () => { tab = n; drawJournal(); }, n === tab)), ...(tab === "Diary" ? [] : [sorter])),
+    ...(cards.length ? cards : [el("p", own ? "Nothing here yet. Tap any cover in Discover, or add a work." : "Nothing here yet.")]));
+}
+
+// What a visitor sees about someone else's work.
+function theirView({ work, notes }) {
+  const d = el("div");
+  const marks = [work.rating && `Rated ${work.rating}/10`, work.favorite && "Favorite", work.liked && "Liked", work.later && "Saved for later", ...work.lists];
+  d.append(el("h3", "Their journal"), el("span", marks.filter(Boolean).join(" · ")), ...notes.map((n) => el("p", `${n.entry_date}: ${n.body}`)));
+  return d;
+}
+
+if (db) {
+  db.auth.onAuthStateChange((event, session) => {
+    // Supabase advises against calling it again from inside this handler.
+    setTimeout(async () => {
+      const user = session?.user || null;
+      if (user?.id === me?.id) return;
+      me = user; mine = { works: new Map(), notes: [] };
+      box.close();
+      if (me) await loadMine();
+      if (!me && view === "mine") show("discover"); else show(view);
+    });
+  });
+  if (profileId) db.rpc("get_journal", { owner: profileId }).then(({ data, error }) => {
+    if (error || !data?.name) return alert("That profile link didn't work.");
+    viewed = { name: data.name, works: toMap(data.works), notes: data.notes };
+    show("theirs");
+  });
+}
+drawTop();
