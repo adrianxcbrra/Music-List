@@ -22,6 +22,19 @@ b,span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 b{margin-top:8px} span{color:#9a9aa6;font-size:13px}
 select{padding:10px;border-radius:10px;border:0;background:#1d1d24;color:inherit;font-size:15px}
 .bar span{align-self:center}
+/* Big monitors: 10 covers across, 4 rows on screen. Text sits on the cover to save height. */
+@media (min-width:1800px) and (min-height:850px){
+  body{padding-top:12px}
+  h1{font-size:26px;margin:0} .bar{margin:8px 0}
+  nav{flex-wrap:nowrap;overflow-x:auto;margin-bottom:10px;padding-bottom:4px} nav button{flex:none}
+  .top{margin-bottom:6px}
+  main{--cover:min(calc((100vw - 190px) / 10), calc((100vh - 250px) / 4 - 14px));
+       grid-template-columns:repeat(10,var(--cover));gap:14px;justify-content:center}
+  main>a{position:relative;display:block;height:var(--cover)}
+  main>a::after{content:"";position:absolute;inset:45% 0 0;border-radius:0 0 12px 12px;background:linear-gradient(transparent,rgba(0,0,0,.92));pointer-events:none}
+  main>a>b,main>a>span{position:absolute;left:10px;right:10px;z-index:1;margin:0}
+  main>a>b{bottom:40px} main>a>span{color:#d0d0da} main>a>b+span{bottom:23px} main>a>span:last-child{bottom:6px}
+}
 </style></head><body>
 <h1>New Music</h1><p id="status" aria-live="polite"></p>
 <div class="bar">
