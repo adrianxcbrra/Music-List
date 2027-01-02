@@ -4,6 +4,7 @@
 <meta name="theme-color" content="#101014">
 <title>New Music</title>
 <link rel="manifest" href="manifest.json">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
 <link rel="icon" href="icon-192.png">
 <style>
 body{margin:0;padding:20px;background:#101014;color:#f2f2f5;font-family:system-ui,sans-serif}
@@ -35,6 +36,21 @@ select{padding:10px;border-radius:10px;border:0;background:#1d1d24;color:inherit
   main>a>b,main>a>span{position:absolute;left:10px;right:10px;z-index:1;margin:0}
   main>a>b{bottom:40px} main>a>span{color:#d0d0da} main>a>b+span{bottom:23px} main>a>span:last-child{bottom:6px}
 }
+body,button,input,select,textarea{font-family:"Space Grotesk",system-ui,sans-serif}
+h1,h2,h3{font-family:"Bebas Neue",system-ui,sans-serif;font-weight:400;letter-spacing:.5px}
+h1{font-size:38px}
+#shelf{display:flex;gap:16px;align-items:center;margin:12px 0;min-width:0}
+#shelf>button{flex:none;background:#ffc21a;color:#101014;font-weight:700;padding:12px 20px}
+#shelf>div{min-width:0}
+#shelf h3{margin:0 0 4px;font-size:20px}
+#shelf .strip{display:flex;gap:8px;overflow-x:auto}
+#shelf .strip button{flex:none;width:64px;height:64px;padding:0;border-radius:10px;overflow:hidden;position:relative;font-size:10px}
+#shelf .strip img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+@media (min-width:1800px) and (min-height:850px){
+  h1{font-size:36px;line-height:1}
+  #shelf{position:absolute;top:10px;left:860px;right:20px;height:96px;margin:0;justify-content:flex-end}
+  #shelf>div{flex:1}
+}
 </style></head><body>
 <h1>New Music</h1><p id="status" aria-live="polite"></p>
 <div class="bar">
@@ -57,5 +73,5 @@ window.SUPABASE_URL = "https://rajprshjtafxyxwnxxtg.supabase.co";
 window.SUPABASE_KEY = "sb_publishable_PNWLYnWLypxRQrs0dax_8w_I0H7USJH";   // the "publishable" key, never the secret one
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
-<script src="app.js?v=4"></script>
+<script src="app.js?v=5"></script>
 </body></html>

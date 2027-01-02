@@ -123,7 +123,8 @@ function fill(id, label, values) {
   box.value = chosen;
 }
 
-const VERSION = "v4";
+const VERSION = "v5";
+let current = []; // what Discover is showing, for Surprise me
 let note = "";
 function draw(message) {
   if (message !== undefined) note = message;
@@ -135,6 +136,7 @@ function draw(message) {
   const pool = all.filter((i) => (!type || typeOf(i).includes(type)) && (!style || i.style === style) &&
     (!source || sourceOf(i) === source) && `${i.artist} ${i.title}`.toLowerCase().includes(q));
   const shown = pool.filter((i) => genre === "All" || i.genre === genre);
+  current = shown;
   const counts = {};
   for (const i of pool) counts[i.genre] = (counts[i.genre] || 0) + 1;
   const names = ["All", ...Object.keys(counts).sort((a, b) => (a === "Unsorted") - (b === "Unsorted") || a.localeCompare(b))];
@@ -358,7 +360,31 @@ function show(next) {
   discover.forEach((n) => (n.hidden = view !== "discover"));
   journal.hidden = view === "discover";
   drawTop();
+  drawShelf();
   if (view !== "discover") drawJournal();
+}
+
+// Surprise me, and a strip of works saved for later.
+const shelf = el("div"); shelf.id = "shelf";
+$(".bar").before(shelf);
+function drawShelf() {
+  shelf.hidden = view !== "discover";
+  const surprise = button("🎲 Surprise me", () => {
+    if (current.length) showDetails(current[Math.floor(Math.random() * current.length)]);
+  });
+  const saved_ = [...mine.works.values()].filter((w) => w.later).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const strip = el("div"); strip.className = "strip";
+  strip.append(...saved_.slice(0, 30).map((w) => {
+    const b = button(w.data.title, () => showDetails({ ...w.data, key: w.key, link: safe(w.data.link) }));
+    b.title = `${w.data.title} by ${w.data.artist}`;
+    b.setAttribute("aria-label", b.title);
+    if (safe(w.data.cover)) { const img = el("img"); img.alt = ""; img.onerror = () => img.remove(); img.src = w.data.cover; b.append(img); }
+    return b;
+  }));
+  const side = el("div");
+  side.append(el("h3", "Saved for later"), saved_.length ? strip
+    : el("p", me ? "Nothing saved yet. Open a work and tap Save for later." : "Sign in to see the works you saved."));
+  shelf.replaceChildren(surprise, side);
 }
 
 function drawTop() {
@@ -413,6 +439,7 @@ async function save(i, changes) {
     key, user_id: me.id, data: old?.data || snapshot(i), updated_at: new Date().toISOString() };
   check(await db.from("works").upsert(work));
   mine.works.set(key, work);
+  drawShelf();
   return work;
 }
 
@@ -457,7 +484,7 @@ function journalControls(i) {
     if (mine.works.has(key)) panel.append(row(button("Remove from journal", async () => {
       if (!confirm("Remove this work and its entries?")) return;
       check(await db.from("works").delete().eq("user_id", me.id).eq("key", key));
-      mine.works.delete(key); mine.notes = mine.notes.filter((n) => n.key !== key); render(); if (view === "mine") drawJournal();
+      mine.works.delete(key); drawShelf(); mine.notes = mine.notes.filter((n) => n.key !== key); render(); if (view === "mine") drawJournal();
     })));
   };
   render();
@@ -566,3 +593,4 @@ if (db) {
   });
 }
 drawTop();
+drawShelf();
